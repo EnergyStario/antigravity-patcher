@@ -6902,3 +6902,105 @@ class TestAppUpdaterPinSyncAndTooltipSync(unittest.TestCase):
                 )
             self.assertFalse(ar_res["changed"])
             bg_upd_mock.assert_not_called()
+
+    def test_asar_patcher_238_promise_all_shell_env_and_load_hub_window_url(self):
+        """Antigravity 2.38.0 uses Promise.all([shellEnvReads.take(), ...]) and loadHubWindowUrl(win, url, ...)."""
+        from patcher.manager import asar_patcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = Path(tmp) / "antigravity"
+            bin_dir = app_root / "resources" / "bin"
+            res_dir = app_root / "resources"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            mgr_bin = bin_dir / "language_server.exe"
+            mgr_bin.write_bytes(b"stub")
+            asar_path = res_dir / "app.asar"
+
+            utils_238 = (
+                "function createWindow(url, storageManager, options) {\n"
+                "    const hubContents = win.webContents;\n"
+                "    if (storageManager) {\n"
+                "        const handleDidFinishLoad = () => {\n"
+                "            if (!win.isDestroyed?.() && !hubContents.isDestroyed?.()) {\n"
+                "                void applyStoredZoomLevel();\n"
+                "            }\n"
+                "        };\n"
+                "        hubContents.on('did-finish-load', handleDidFinishLoad);\n"
+                "    }\n"
+                "    const skipBootstrapMint = Boolean(options?.partition || options?.navigationPolicy);\n"
+                "    void loadHubWindowUrl(win, url, { skipBootstrapMint });\n"
+                "    return win;\n"
+                "}\n"
+            )
+            ls_238 = (
+                '"use strict";\n'
+                "const authBootstrap_1 = require('./authBootstrap');\n"
+                "exports.setIntentionalTermination = setIntentionalTermination;\n"
+                "let _lsProcess = null;\n"
+                "let _restartCount = 0;\n"
+                "let _lastRestartTime = 0;\n"
+                "function clearLsProcess() {\n"
+                "    _lsProcess = null;\n"
+                "}\n"
+                "function setIntentionalTermination(v) {}\n"
+                "async function startLanguageServer(port, csrf, options = {}) {\n"
+                "    const { wsl } = options;\n"
+                "    const [loginShellEnv, wslEnvExports] = await Promise.all([\n"
+                "        shellEnvReads.take(),\n"
+                "        wsl ? Promise.resolve({}) : undefined,\n"
+                "    ]);\n"
+                "    const env = { ...process.env, ...loginShellEnv };\n"
+                "}\n"
+            )
+            preload_238 = "electron_1.contextBridge.exposeInMainWorld('wsl', wslAPI);\n"
+            ipc_238 = (
+                "function registerIpcHandlers(storageManager) {\n"
+                "    (0, wcvIpcHandlers_1.registerWcvIpcHandlers)();\n"
+                "}\n"
+            )
+            _build_asar(
+                asar_path,
+                {
+                    "package.json": b'{"version":"2.38.0"}',
+                    "dist/utils.js": utils_238.encode("utf-8"),
+                    "dist/languageServer.js": ls_238.encode("utf-8"),
+                    "dist/preload.js": preload_238.encode("utf-8"),
+                    "dist/ipcHandlers.js": ipc_238.encode("utf-8"),
+                },
+            )
+
+            self.assertFalse(asar_patcher.is_asar_ui_patched(str(mgr_bin)))
+            self.assertTrue(asar_patcher.patch_desktop_asar(str(mgr_bin), kill_on_lock=False))
+            self.assertTrue(asar_patcher.is_asar_ui_patched(str(mgr_bin)))
+            # Idempotent re-patch
+            self.assertTrue(asar_patcher.patch_desktop_asar(str(mgr_bin), kill_on_lock=False))
+
+            with open(asar_path, "rb") as f:
+                hdr, base = asar_patcher._read_asar_header(f)
+                un = asar_patcher._get_node(hdr, "dist/utils.js")
+                ln = asar_patcher._get_node(hdr, "dist/languageServer.js")
+                assert un and ln
+                f.seek(base + int(un["offset"]))
+                patched_utils = f.read(int(un["size"])).decode("utf-8")
+                f.seek(base + int(ln["offset"]))
+                patched_ls = f.read(int(ln["size"])).decode("utf-8")
+
+            self.assertIn(asar_patcher._UTILS_FAIL_START, patched_utils)
+            self.assertIn(asar_patcher._LS_PRE_START, patched_ls)
+            self.assertLess(
+                patched_ls.index(asar_patcher._LS_PRE_START),
+                patched_ls.index("await Promise.all("),
+            )
+            if NODE_BIN:
+                ls_chk = Path(tmp) / "ls_238.js"
+                ut_chk = Path(tmp) / "utils_238.js"
+                ls_chk.write_text(patched_ls, encoding="utf-8")
+                ut_chk.write_text(patched_utils, encoding="utf-8")
+                for chk in (ls_chk, ut_chk):
+                    proc = subprocess.run(
+                        [NODE_BIN, "--check", str(chk)],
+                        text=True,
+                        encoding="utf-8",
+                        capture_output=True,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)

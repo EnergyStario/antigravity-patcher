@@ -489,7 +489,9 @@ def _patch_utils_js(text: str) -> tuple[str, str]:
         new_text = new_text[: m.end(1)] + eol + block + new_text[m.end(1) :]
 
     # 2. Inject/upgrade did-fail-load auto-recovery in createWindow when full utils.js is present
-    load_url_re = re.compile(r"([ \t]*void\s+win\.loadURL\(\s*url\s*\);)")
+    load_url_re = re.compile(
+        r"([ \t]*void\s+(?:win\.loadURL\(\s*url\s*\)|loadHubWindowUrl\(\s*win\s*,\s*url\b[^;\r\n]*\));)"
+    )
     if "hubContents.on('did-finish-load'" in new_text and load_url_re.search(new_text):
         fail_block = _UTILS_FAIL_BLOCK.replace("\n", eol)
         fail_marked_re = re.compile(
@@ -542,13 +544,15 @@ def _patch_language_server_js(text: str) -> tuple[str, str]:
     )
     if pre_marked_re.search(new_text):
         new_text = pre_marked_re.sub(lambda _m: ls_pre_block, new_text, count=1)
-    else:
+    elif "shellEnvReads.take()" in new_text:
         pre_anchor_re = re.compile(
-            r"(const\s+loginShellEnv\s*=\s*await\s+shellEnvReads\.take\(\);)"
+            r"([ \t]*const\s+(?:loginShellEnv\s*=\s*await\s+shellEnvReads\.take\(\);|"
+            r"\[\s*loginShellEnv\b[^\]]*\]\s*=\s*await\s+Promise\.all\(\[\s*\r?\n[\s\S]{0,160}?shellEnvReads\.take\(\)))"
         )
         m_pre = pre_anchor_re.search(new_text)
-        if m_pre:
-            new_text = new_text[: m_pre.end(1)] + eol + ls_pre_block + new_text[m_pre.end(1) :]
+        if not m_pre:
+            return text, "not-found"
+        new_text = new_text[: m_pre.start(1)] + ls_pre_block + eol + new_text[m_pre.start(1) :]
 
     ls_env_block = _LS_ENV_BLOCK.replace("\n", eol)
     env_marked_re = re.compile(
@@ -706,7 +710,8 @@ def _is_asar_file_patched(asar_path: str) -> bool:
             if utils_node and "offset" in utils_node:
                 f.seek(base + int(utils_node["offset"]))
                 utils_txt = f.read(int(utils_node["size"])).decode("utf-8", errors="ignore")
-                if "hubContents.on('did-finish-load'" in utils_txt and "void win.loadURL(" in utils_txt:
+                has_hub_load = "void win.loadURL(" in utils_txt or "void loadHubWindowUrl(win," in utils_txt
+                if "hubContents.on('did-finish-load'" in utils_txt and has_hub_load:
                     if _UTILS_FAIL_START not in utils_txt or "'did-fail-load'" not in utils_txt:
                         return False
             ls_node = _get_node(hdr, "dist/languageServer.js")

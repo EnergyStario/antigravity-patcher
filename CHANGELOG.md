@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-06
+
+### Fixed
+- **asar,manager**: support Antigravity 2.38+ Promise.all shellEnvReads.take() and loadHubWindowUrl anchors in desktop app.asar patching.
+- **autopilot,diagnostics**: back off repeated failing auto-repatch attempts for unchanged files so open app windows do not restart-loop.
+
 ## [1.2.2] - 2026-11-29
 
 ### Fixed

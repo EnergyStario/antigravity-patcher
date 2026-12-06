@@ -908,6 +908,61 @@ def test_sni_host_timeout_rotates_and_picks_fastest_node():
             assert "193.233.112.67" in (pin_mock.call_args.kwargs.get("exclude_ips") or set())
 
 
+def test_failed_repatch_enters_backoff_without_restart_loop(tmp_path: Path, monkeypatch):
+    from patcher import auto_repatch, diagnostics
+
+    ag_tools = tmp_path / ".antigravity_tools"
+    ag_tools.mkdir(parents=True)
+    monkeypatch.setenv("AG_TOOLS_DIR", str(ag_tools))
+
+    mgr_bin = tmp_path / "resources" / "bin" / "language_server.exe"
+    mgr_bin.parent.mkdir(parents=True)
+    mgr_bin.write_bytes(b"v2.38.0-stub")
+    (tmp_path / "resources" / "app.asar").write_bytes(b"asar-stub")
+
+    fake_clock = {"t": 1_800_000_000}
+
+    with mock.patch("time.time", side_effect=lambda: float(fake_clock["t"])), \
+         mock.patch.object(diagnostics, "_get_log_base_dirs", return_value=[]), \
+         mock.patch.object(diagnostics, "_collect_fresh_log_delta", return_value=[]), \
+         mock.patch.object(diagnostics, "ensure_target_and_env_healthy", return_value={"connectivity_ok": True}), \
+         mock.patch.object(diagnostics, "_detect_running_antigravity_apps", return_value={"ide": False, "manager": False}), \
+         mock.patch.object(auto_repatch, "inspect_targets", return_value={
+             "main_js_path": "",
+             "manager_path": str(mgr_bin),
+             "agy_path": "",
+             "needs_ide": False,
+             "needs_tls": False,
+             "needs_mgr": True,
+             "needs_agy": False,
+             "needs_vsc": False,
+             "needs_ext": False,
+             "needs_ui": False,
+             "needs_any": True,
+         }), \
+         mock.patch.object(auto_repatch, "run_auto_repatch", return_value={
+             "changed": True,
+             "patched": [],
+             "failed": ["Antigravity 2.0"],
+             "restarted": ["Antigravity 2.0"],
+         }) as rep_mock:
+        # 1st attempt fails -> triggers repatch_fail backoff
+        diagnostics.run_autopilot_guardian(quiet=True, target_app="all", manager_path=str(mgr_bin))
+        assert rep_mock.call_count == 1
+
+        # 5 minutes later (past normal 120s cooldown, within 1800s fail backoff, unchanged file) -> must NOT retry
+        fake_clock["t"] += 300
+        diagnostics.run_autopilot_guardian(quiet=True, target_app="all", manager_path=str(mgr_bin))
+        assert rep_mock.call_count == 1
+
+        # Once app binary changes on disk -> retries immediately despite fail backoff
+        fake_clock["t"] += 300
+        mgr_bin.write_bytes(b"v2.39.0-updated-stub-length")
+        diagnostics.run_autopilot_guardian(quiet=True, target_app="all", manager_path=str(mgr_bin))
+        assert rep_mock.call_count == 2
+
+
+
 
 
 

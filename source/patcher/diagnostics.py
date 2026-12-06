@@ -2696,6 +2696,31 @@ def _collect_fresh_log_delta(
     return collected
 
 
+def _repatch_target_signature(*paths: str) -> str:
+    """Return a compact file size+mtime signature for repatch targets and companion app.asar."""
+    items: list[str] = []
+    candidates: list[str] = []
+    for raw in paths:
+        if raw:
+            candidates.append(str(raw))
+    try:
+        from patcher.manager.discovery import find_asar_relative_to_manager
+        for raw in paths:
+            if raw and os.path.basename(str(raw)).lower().startswith("language_server"):
+                asar_p = find_asar_relative_to_manager(str(raw))
+                if asar_p:
+                    candidates.append(str(asar_p))
+    except Exception:
+        pass
+    for cand in candidates:
+        try:
+            st = os.stat(cand)
+            items.append(f"{os.path.basename(cand)}:{st.st_size}:{st.st_mtime_ns}")
+        except OSError:
+            items.append(f"{os.path.basename(cand)}:missing")
+    return "|".join(items)
+
+
 def run_autopilot_guardian(
     quiet: bool = True,
     max_age_minutes: int = 15,
@@ -2815,7 +2840,22 @@ def run_autopilot_guardian(
         )
         scoped_needs_any = bool(scoped_needs_ide or scoped_needs_mgr or scoped_needs_other) if t_scope != "all" else bool(tgt_st.get("needs_any"))
 
-        if scoped_needs_any and _cooldown_ready(f"repatch:{t_scope}", 120):
+        fail_cd_key = f"repatch_fail:{t_scope}"
+        if not scoped_needs_any:
+            cooldowns.pop(fail_cd_key, None)
+            state.pop("repatch_fail_sig", None)
+
+        eff_main = tgt_st.get("main_js_path") or main_js_path
+        eff_mgr = tgt_st.get("manager_path") or manager_path
+        eff_agy = tgt_st.get("agy_path") or agy_path
+        cur_target_sig = _repatch_target_signature(eff_main, eff_mgr, eff_agy) if scoped_needs_any else ""
+        fail_backoff_active = (
+            not force
+            and not _cooldown_ready(fail_cd_key, 1800)
+            and bool(cur_target_sig and cur_target_sig == state.get("repatch_fail_sig"))
+        )
+
+        if scoped_needs_any and not fail_backoff_active and _cooldown_ready(f"repatch:{t_scope}", 120):
             _mark_cooldown(f"repatch:{t_scope}")
             needs_core_restart = bool(scoped_needs_ide or scoped_needs_mgr) and bool(allow_restart)
             repatch_kwargs = {
@@ -2827,6 +2867,11 @@ def run_autopilot_guardian(
             rep = _run_silent(run_auto_repatch, **repatch_kwargs) or {}
             if rep.get("patched"):
                 actions.append(f"repatch:{','.join(rep['patched'])}")
+                cooldowns.pop(fail_cd_key, None)
+                state.pop("repatch_fail_sig", None)
+            elif rep.get("failed"):
+                _mark_cooldown(fail_cd_key)
+                state["repatch_fail_sig"] = cur_target_sig
 
         # 2. Verify local environment & Google TLS connectivity (throttled when healthy & no fresh errors)
         _net_tls_keys = {"tls_expired", "dead_proxy", "sni_host_refused", "dns_lookup_fail", "auth_failure", "cache_refresh_fail", "ls_not_initialized"}

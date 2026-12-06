@@ -1,4 +1,4 @@
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 MIN_AG_VERSION = "2.5.5"
 MIN_ANTIGRAVITY_VERSION = "2.15.0"
 DOWNLOAD_URL = "https://antigravity.google/download"
