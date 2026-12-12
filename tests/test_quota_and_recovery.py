@@ -3732,8 +3732,8 @@ class SwarmBridgeCoreTests(unittest.TestCase):
 
 class ManagerBinaryPatcherTests(unittest.TestCase):
     @staticmethod
-    def _build_synthetic_pe64_manager() -> tuple[bytes, int, list[int], int]:
-        """Build a minimal valid PE32+ buffer containing MANAGER_GATE_X64 and pre/post-LEA KeyringTokenStorage sites."""
+    def _build_synthetic_pe64_manager(gate_sig: bytes | None = None) -> tuple[bytes, int, list[int], int]:
+        """Build a minimal valid PE32+ buffer containing MANAGER_GATE bytes and pre/post-LEA KeyringTokenStorage sites."""
         pe_off = 0x80
         opt_sz = 0xF0
         sec_off = pe_off + 24 + opt_sz
@@ -3772,9 +3772,10 @@ class ManagerBinaryPatcherTests(unittest.TestCase):
         tok_str = b"jetski-standalone-oauth-token\x00ineligible\x00"
         buf[tok_off:tok_off + len(tok_str)] = tok_str
 
-        # .text: MANAGER_GATE_X64 original bytes + KeyringTokenStorage amd64 sequences
+        # .text: MANAGER_GATE original bytes + KeyringTokenStorage amd64 sequences
         gate_off = text_rp + 0x10
-        gate_sig = b"\x80\x78\x08\x00\x74\x12\x48\x8b\x44\x24\x20\x48\x89\x45\x60"
+        if gate_sig is None:
+            gate_sig = b"\x80\x78\x08\x00\x74\x12\x48\x8b\x44\x24\x20\x48\x89\x45\x60"
         buf[gate_off:gate_off + len(gate_sig)] = gate_sig
 
         # Site 1 (pre-LEA): mov ecx, 6 ; lea rbx, [rip + disp32] ; nop ; call rdx
@@ -3884,6 +3885,54 @@ class ManagerBinaryPatcherTests(unittest.TestCase):
             mgr_patcher.do_restore_manager(str(mgr_bin), force=True)
             self.assertEqual(mgr_bin.read_bytes(), raw_pe)
             self.assertFalse(mgr_patcher.is_already_patched(str(mgr_bin)))
+
+    def test_pe64_manager_v240_disp32_gate_and_isolation(self):
+        """Antigravity 2.0 v2.40.0 uses 4-byte [rsp+disp32] stack access after hasValidAuth check."""
+        if str(SOURCE_DIR) not in sys.path:
+            sys.path.insert(0, str(SOURCE_DIR))
+        from patcher.manager import patcher as mgr_patcher
+
+        disp32_sig = bytes.fromhex("807808007447488b94249000000048895060")
+        raw_pe, gate_off, lea_offs, _ = self._build_synthetic_pe64_manager(gate_sig=disp32_sig)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = Path(tmp) / "Antigravity"
+            bin_dir = app_root / "resources" / "bin"
+            res_dir = app_root / "resources"
+            gemini_dir = Path(tmp) / "gemini"
+            tools_dir = Path(tmp) / "tools"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            gemini_dir.mkdir(parents=True, exist_ok=True)
+            tools_dir.mkdir(parents=True, exist_ok=True)
+
+            mgr_bin = bin_dir / "language_server.exe"
+            mgr_bin.write_bytes(raw_pe)
+            _build_asar(
+                res_dir / "app.asar",
+                {
+                    "package.json": b'{"version":"2.40.0"}',
+                    "dist/utils.js": b"const handleDidFinishLoad = () => {\n    void applyStoredZoomLevel();\n};\n",
+                    "dist/preload.js": b"electron_1.contextBridge.exposeInMainWorld('wsl', wslAPI);\n",
+                    "dist/ipcHandlers.js": b"function registerIpcHandlers(storageManager) {\n    (0, wcvIpcHandlers_1.registerWcvIpcHandlers)();\n}\n",
+                },
+            )
+
+            self.assertEqual(mgr_patcher.get_status(str(mgr_bin))[0], "unpatched")
+            env_patch = {
+                "AG_SKIP_WINCRED": "1",
+                "AG_GEMINI_DIR": str(gemini_dir),
+                "AG_TOOLS_DIR": str(tools_dir),
+            }
+            with mock.patch.dict(os.environ, env_patch):
+                mgr_patcher.do_patch_manager(str(mgr_bin), kill_on_lock=False)
+
+            patched_bytes = mgr_bin.read_bytes()
+            self.assertEqual(mgr_patcher.get_status(str(mgr_bin))[0], "patched")
+            self.assertTrue(mgr_patcher.is_already_patched(str(mgr_bin)))
+            self.assertEqual(patched_bytes[gate_off:gate_off + 6], mgr_patcher.MANAGER_GATE_X64_DISP32.fix)
+            secs = mgr_patcher._parse_pe64_sections(patched_bytes)
+            assert secs is not None
+            self.assertEqual(mgr_patcher._find_pe_keyring_sites(patched_bytes, secs, b"jetski"), lea_offs)
 
     def test_pe_executable_ranges_and_cli_v14_patch_and_restore(self):
         if str(SOURCE_DIR) not in sys.path:

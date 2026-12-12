@@ -962,6 +962,59 @@ def test_failed_repatch_enters_backoff_without_restart_loop(tmp_path: Path, monk
         assert rep_mock.call_count == 2
 
 
+def test_dead_sni_nodes_never_written_and_broken_pin_unpinned_for_nrpt(tmp_path: Path, monkeypatch):
+    from patcher import diagnostics, hosts_pin, nrpt_dns
+
+    hosts_file = tmp_path / "hosts"
+    dead_block = (
+        f"{hosts_pin.HOSTS_COMMENT_BEGIN}\n"
+        "193.233.112.67 cloudcode-pa.googleapis.com\n"
+        "193.233.112.67 daily-cloudcode-pa.googleapis.com\n"
+        f"{hosts_pin.HOSTS_COMMENT_END}\n"
+    )
+    hosts_file.write_text("127.0.0.1 localhost\n" + dead_block, encoding="utf-8")
+
+    # 1. enable_hosts_pinning must NOT overwrite hosts with dead fallback IP when all nodes fail TLS
+    with mock.patch.object(hosts_pin, "get_hosts_path", return_value=hosts_file), \
+         mock.patch.object(hosts_pin, "DISCOVERY_RESOLVERS", []), \
+         mock.patch.object(hosts_pin, "test_tls_sni", return_value=False):
+        ok_hp, msg_hp = hosts_pin.enable_hosts_pinning(exclude_ips={"193.233.112.67"})
+        assert ok_hp is False
+        assert "No reachable" in msg_hp
+        assert "193.233.112.67 cloudcode-pa.googleapis.com" in hosts_file.read_text(encoding="utf-8")
+
+    # 2. _heal_google_connectivity unpins dead hosts block when all SNI nodes fail & NRPT/VPN works
+    monkeypatch.setenv("AG_TOOLS_DIR", str(tmp_path / ".tools"))
+    def _conn_probe(timeout: float = 2.5):
+        pinned, _ = hosts_pin.is_hosts_pinned()
+        if pinned:
+            return {"reachable": False, "detail": "Client network socket disconnected"}
+        return {"reachable": True, "detail": "ok"}
+
+    if sys.platform == "win32":
+        with mock.patch.object(hosts_pin, "get_hosts_path", return_value=hosts_file), \
+             mock.patch.object(hosts_pin, "DISCOVERY_RESOLVERS", []), \
+             mock.patch.object(hosts_pin, "test_tls_sni", return_value=False), \
+             mock.patch.object(hosts_pin, "_flush_dns_cache"), \
+             mock.patch.object(nrpt_dns, "is_nrpt_supported", return_value=True), \
+             mock.patch.object(nrpt_dns, "get_nrpt_status", return_value={"active": True, "server": "37.230.192.51"}), \
+             mock.patch.object(nrpt_dns, "_flush_dns_cache"), \
+             mock.patch.object(diagnostics, "_check_cloudcode_connectivity", side_effect=_conn_probe), \
+             mock.patch.object(diagnostics, "_read_windows_registry_proxy", return_value=(False, "")), \
+             mock.patch.object(diagnostics, "_clear_dead_user_env_proxies", return_value=[]):
+            heal = diagnostics._heal_google_connectivity(quiet=True)
+            assert heal["connectivity_ok"] is True
+            assert heal["hosts_active"] is False
+            assert hosts_pin.is_hosts_pinned()[0] is False
+
+    # 3. cache_refresh_fail matches Antigravity IDE/agy disconnect & EOF errors
+    by_key = {ke.key: ke for ke in diagnostics._make_error_db()}
+    cf = by_key["cache_refresh_fail"]
+    assert cf.matches("request to https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist failed, reason: Client network socket disconnected before secure TLS connection was established")
+    assert cf.matches('E1207 13:44:48.024680 errorreport.go:282] Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF')
+
+
+
 
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="1.2.3"
+VERSION="1.2.4"
 REPO="EnergyStario/antigravity-patcher"
 VSIX_URL="https://github.com/${REPO}/releases/latest/download/ag-toolkit-${VERSION}.vsix"
 

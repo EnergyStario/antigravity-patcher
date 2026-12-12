@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4] - 2026-12-12
+
+### Fixed
+- **manager,gate**: support Antigravity 2.0 v2.40+ larger stack frame disp32 layout in hasValidAuth x64 signature.
+- **network,hosts**: prevent writing dead SNI fallback IPs into hosts and unpin broken hosts blocks when DNS/VPN connectivity succeeds.
+
 ## [1.2.3] - 2026-12-06
 
 ### Fixed

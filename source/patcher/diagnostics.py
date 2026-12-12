@@ -603,7 +603,7 @@ def _make_error_db() -> List[KnownError]:
         bad_ips = _extract_refused_sni_ips(ctx.get("_hits_by_key", {}).get("sni_host_refused", []))
         if sys.platform == "win32":
             try:
-                from patcher.hosts_pin import enable_hosts_pinning, is_hosts_pinned
+                from patcher.hosts_pin import disable_hosts_pinning, enable_hosts_pinning, is_hosts_pinned
                 hosts_act, pinned_ip = is_hosts_pinned()
                 if hosts_act and (not bad_ips or pinned_ip in bad_ips):
                     excl = bad_ips | ({pinned_ip} if pinned_ip and pinned_ip != "active" else set())
@@ -613,6 +613,12 @@ def _make_error_db() -> List[KnownError]:
                         ok(f"Выполнена ротация SNI-маршрута hosts: {msg_hp}")
                     else:
                         warn(f"Не удалось переключить SNI-IP в hosts: {msg_hp}")
+                        ok_dis, _ = disable_hosts_pinning()
+                        _flush_dns_safe()
+                        if ok_dis and _check_cloudcode_connectivity(timeout=2.5).get("reachable"):
+                            ok("Мёртвый Hosts-Pinning снят — соединение восстановлено через DNS/VPN.")
+                            ctx["_live_conn_cache"] = {"reachable": True, "detail": "hosts_unpinned"}
+                            return True
             except Exception as ex_sni:
                 warn(f"Ошибка ротации SNI-маршрута: {ex_sni}")
         heal = _heal_google_connectivity(ctx=ctx, quiet=False)
@@ -1127,7 +1133,8 @@ def _make_error_db() -> List[KnownError]:
                 r"^(?!.*(?:proxyconnect|no such host)).*(?:Failed to refresh cache|Singleflight refresh failed).+(?:TLS handshake timeout|EOF|ECONNRESET|ETIMEDOUT|wsarecv|dial tcp|context deadline exceeded)",
                 r"^(?!.*(?:proxyconnect|no such host)).*(?:googleapis\.com|gstatic\.com|loadCodeAssist|fetchUserInfo|cascadeNuxes|listExperiments).*TLS handshake timeout",
                 r"^(?!.*(?:proxyconnect|no such host)).*oauth2.+(?:EOF|ECONNRESET|ETIMEDOUT|TLS handshake timeout)",
-                r"^(?!.*proxyconnect).*reason:\s*(?:read ECONNRESET|connect ETIMEDOUT|connect ECONNREFUSED)",
+                r"^(?!.*proxyconnect).*reason:\s*(?:read ECONNRESET|connect ETIMEDOUT|connect ECONNREFUSED|Client network socket disconnected before secure TLS connection)",
+                r'Post\s+"https://[^"]*googleapis\.com[^"]*":\s*EOF',
             ],
             description="Соединение с Google Cloud Code / OAuth сбрасывается (TLS handshake timeout / EOF / ECONNRESET).",
             fix_label="Проверить TLS/Proxy fix, очистить прокси и активировать NRPT / Hosts SNI-маршрут",
@@ -2273,7 +2280,7 @@ def _heal_google_connectivity(
             is_nrpt_supported,
             _flush_dns_cache,
         )
-        from patcher.hosts_pin import enable_hosts_pinning, is_hosts_pinned
+        from patcher.hosts_pin import disable_hosts_pinning, enable_hosts_pinning, is_hosts_pinned
 
         nrpt_st = get_nrpt_status() if is_nrpt_supported() else {}
         hosts_act, hosts_ip = is_hosts_pinned()
@@ -2321,7 +2328,8 @@ def _heal_google_connectivity(
                 (not out["connectivity_ok"])
                 or (require_bypass and not out["hosts_active"] and (not out["nrpt_active"] or nrpt_bypassed_by_vpn))
             ):
-                ok_hp, msg_hp = enable_hosts_pinning()
+                excl_ips = {hosts_ip} if (hosts_act and hosts_ip and hosts_ip != "active" and not out["connectivity_ok"]) else None
+                ok_hp, msg_hp = enable_hosts_pinning(exclude_ips=excl_ips) if excl_ips else enable_hosts_pinning()
                 if ok_hp:
                     _flush_dns_cache()
                     out["hosts_auto_enabled"] = True
@@ -2332,11 +2340,23 @@ def _heal_google_connectivity(
                     conn = _check_cloudcode_connectivity(timeout=3.0)
                     out["connectivity_ok"] = bool(conn.get("reachable"))
                 else:
-                    out["errors"].append(f"hosts_pin: {msg_hp}")
-                    if not quiet:
-                        warn(f"Hosts-Pinning: {msg_hp}")
-                        if "Administrator" in str(msg_hp) or "denied" in str(msg_hp).lower():
-                            hint("Для правки NRPT / hosts запустите патчер от имени Администратора.")
+                    if hosts_act and not out["connectivity_ok"]:
+                        ok_dis, _ = disable_hosts_pinning()
+                        if ok_dis:
+                            _flush_dns_cache()
+                            conn_unpinned = _check_cloudcode_connectivity(timeout=2.5)
+                            if conn_unpinned.get("reachable"):
+                                out["hosts_active"] = False
+                                out["connectivity_ok"] = True
+                                out["changed"] = True
+                                if not quiet:
+                                    ok("Авто-лечение TLS/DNS: мёртвый Hosts-Pinning снят, соединение через DNS/VPN восстановлено.")
+                    if not out["connectivity_ok"]:
+                        out["errors"].append(f"hosts_pin: {msg_hp}")
+                        if not quiet:
+                            warn(f"Hosts-Pinning: {msg_hp}")
+                            if "Administrator" in str(msg_hp) or "denied" in str(msg_hp).lower():
+                                hint("Для правки NRPT / hosts запустите патчер от имени Администратора.")
 
             if not out["connectivity_ok"]:
                 oauth_ok, oauth_detail = _check_tls_host_reachable("www.googleapis.com", timeout=2.5)

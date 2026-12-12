@@ -16,7 +16,7 @@ if (-not $isAdmin) {
 }
 
 # 2. Deploy ag-toolkit extension
-$Version = "1.2.3"
+$Version = "1.2.4"
 $HomeDir = [System.Environment]::GetFolderPath('UserProfile')
 $ExtRoots = @(
     (Join-Path $HomeDir ".antigravity-ide\extensions"),

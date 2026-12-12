@@ -112,11 +112,10 @@ def test_tls_sni(ip: str, domain: str = "cloudcode-pa.googleapis.com", timeout: 
         return False
 
 
-def discover_sni_proxy_ip(
-    fallback_ip: str = DEFAULT_FALLBACK_PROXY_IP,
+def discover_verified_sni_proxy_ip(
     exclude_ips: set[str] | tuple[str, ...] | list[str] | None = None,
-) -> str:
-    """Discover a live working unblock SNI proxy IP via resolver pool with TLS verification."""
+) -> str | None:
+    """Discover a live working unblock SNI proxy IP via resolver/pool, returning None if all fail TLS."""
     excluded = {str(x).strip() for x in (exclude_ips or ()) if str(x).strip()}
 
     # 1. Probe dynamic discovery resolvers
@@ -147,12 +146,27 @@ def discover_sni_proxy_ip(
         ranked_candidates.sort(key=lambda item: (item[0], item[1]))
         return ranked_candidates[0][2]
 
-    if fallback_ip not in excluded and test_tls_sni(fallback_ip, "cloudcode-pa.googleapis.com", timeout=2.0):
-        return fallback_ip
-
     for proxy in VERIFIED_SNI_PROXIES:
+        if proxy in excluded:
+            continue
         if test_tls_sni(proxy, "cloudcode-pa.googleapis.com", timeout=1.5):
             return proxy
+
+    return None
+
+
+def discover_sni_proxy_ip(
+    fallback_ip: str = DEFAULT_FALLBACK_PROXY_IP,
+    exclude_ips: set[str] | tuple[str, ...] | list[str] | None = None,
+) -> str:
+    """Discover a live working unblock SNI proxy IP via resolver pool with TLS verification."""
+    excluded = {str(x).strip() for x in (exclude_ips or ()) if str(x).strip()}
+    verified = discover_verified_sni_proxy_ip(exclude_ips=excluded)
+    if verified:
+        return verified
+
+    if fallback_ip not in excluded and test_tls_sni(fallback_ip, "cloudcode-pa.googleapis.com", timeout=2.0):
+        return fallback_ip
 
     return fallback_ip
 
@@ -213,7 +227,9 @@ def enable_hosts_pinning(
     hosts_file = get_hosts_path()
     effective_ip = (proxy_ip or "").strip()
     if not effective_ip:
-        effective_ip = discover_sni_proxy_ip(exclude_ips=exclude_ips)
+        effective_ip = discover_verified_sni_proxy_ip(exclude_ips=exclude_ips) or ""
+        if not effective_ip:
+            return False, "No reachable SNI proxy node responded to TLS verification."
 
     try:
         ipaddress.ip_address(effective_ip)
