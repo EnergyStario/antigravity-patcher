@@ -7053,3 +7053,113 @@ class TestAppUpdaterPinSyncAndTooltipSync(unittest.TestCase):
                         capture_output=True,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_http_ls_base_url_avoids_ssl_protocol_error_black_screen(self):
+        """Antigravity 2.40+ serves Hub on http://127.0.0.1:<port>; navigation and did-fail-load must never force https://."""
+        from patcher.manager import asar_patcher
+
+        ipc_src = (DESKTOP_DIR / "ipcHandlers.js").read_text(encoding="utf-8")
+        self.assertNotIn("`https://127.0.0.1:${livePort}/`", ipc_src)
+        self.assertIn("_agResolveLsUrl", ipc_src)
+        self.assertNotIn("`https://127.0.0.1:${_agPort}/`", asar_patcher._UTILS_FAIL_BLOCK)
+        self.assertIn("getLsBaseUrl", asar_patcher._UTILS_FAIL_BLOCK)
+
+        # Verify patched ipcHandlers uses http:// from getLsBaseUrl() and skips same-origin /c/... navigation
+        with tempfile.TemporaryDirectory() as tmp:
+            tools_dir = Path(tmp) / "tools"
+            gemini_dir = Path(tmp) / "gemini"
+            tools_dir.mkdir(parents=True)
+            gemini_dir.mkdir(parents=True)
+            (tools_dir / "account_switcher.py").write_text("# stub\n", encoding="utf-8")
+            script = textwrap.dedent(f"""
+                const assert = require('assert');
+                const Module = require('module');
+                process.env.AG_TOOLS_DIR = {json.dumps(str(tools_dir))};
+                process.env.AG_GEMINI_DIR = {json.dumps(str(gemini_dir))};
+                const ipcHandlers = new Map();
+                const loadCalls = [];
+                let curUrl = 'http://127.0.0.1:50000/c/old';
+                let lsPort = 50000;
+                let lsPid = 100;
+                const fakeWin = {{
+                    isDestroyed: () => false,
+                    webContents: {{
+                        isDestroyed: () => false,
+                        getURL: () => curUrl,
+                        session: {{ setProxy: async () => {{}}, forceReloadProxyConfig: async () => {{}}, closeAllConnections: async () => {{}}, clearHostResolverCache: async () => {{}} }},
+                        loadURL: async (u) => {{ loadCalls.push(u); curUrl = u; }},
+                        send: () => {{}},
+                    }},
+                    loadURL: async (u) => {{ loadCalls.push(u); curUrl = u; }},
+                }};
+                const origLoad = Module._load;
+                Module._load = function (request, parent, isMain) {{
+                    if (request === 'electron') {{
+                        return {{
+                            ipcMain: {{ handle: (ch, fn) => ipcHandlers.set(ch, fn) }},
+                            BrowserWindow: {{ getAllWindows: () => [fakeWin], getFocusedWindow: () => fakeWin }},
+                            app: {{ getPath: () => {json.dumps(str(tmp))} }},
+                            session: {{ defaultSession: fakeWin.webContents.session }},
+                        }};
+                    }}
+                    if (request === './utils') {{
+                        return {{
+                            getHubWindows: () => [fakeWin],
+                            getHubWebContents: () => fakeWin.webContents,
+                            loadHubWindowUrl: async (_w, u) => {{ loadCalls.push(u); curUrl = u; }},
+                        }};
+                    }}
+                    if (request === './languageServer') {{
+                        return {{
+                            getLsPort: () => lsPort,
+                            getLsBaseUrl: () => `http://127.0.0.1:${{lsPort}}`,
+                            setIntentionalTermination: () => {{}},
+                            resetRestartCount: () => {{}},
+                            getLsProcess: () => ({{ pid: lsPid, killed: false, exitCode: null, kill: () => {{ lsPid = 200; lsPort = 51328; }} }}),
+                        }};
+                    }}
+                    if (request === './authBootstrap') return {{ getActiveLsBaseUrl: () => `http://127.0.0.1:${{lsPort}}` }};
+                    if (request === 'electron-log/main') return {{ transports: {{ file: {{ getFile: () => ({{ path: '' }}) }} }}, error() {{}} }};
+                    if (request === 'electron-updater') return {{ autoUpdater: {{}} }};
+                    if (request === './types') return {{ UpdateState: {{ Ready: 'ready' }} }};
+                    if (request === './updater') return {{ broadcastState() {{}}, getLastState() {{}}, checkForUpdates() {{}} }};
+                    if (request === './customScheme') return {{ extensionAuthorities: new Map() }};
+                    if (request === './tray') return {{ updateTrayAgentCount() {{}} }};
+                    if (request === './webviewBrowser') return {{}};
+                    if (request === './ideInstall/constants') return {{ getIdeInstallPath: () => '' }};
+                    if (request === './wsl') return {{ getActiveWslDistro: () => null, isWslAvailable: () => false }};
+                    if (request === './menu') return {{ relaunchWithWslDistro() {{}} }};
+                    if (request === './scriptJail') return {{}};
+                    if (request === './externalUrl') return {{}};
+                    if (request === './wcvBrowserRegistry') return {{}};
+                    if (request === './wcvIpcHandlers') return {{ registerWcvIpcHandlers() {{}} }};
+                    if (request === './guestDialogController') return {{}};
+                    if (request === 'child_process') {{
+                        return {{
+                            execFile: (_bin, _args, _opts, cb) => cb && cb(null, JSON.stringify({{ ok: true }}), ''),
+                        }};
+                    }}
+                    return origLoad.call(this, request, parent, isMain);
+                }};
+                const ipcMod = require({json.dumps(str(DESKTOP_DIR / 'ipcHandlers.js'))});
+                (async () => {{
+                    ipcMod.registerIpcHandlers({{ getItems: () => ({{}}), updateItems: async () => {{}} }});
+                    const switchFn = ipcHandlers.get('ag:switch-account');
+                    setTimeout(() => {{ lsPid = 200; lsPort = 51328; }}, 100);
+                    await switchFn({{}}, 'acc_x');
+                    await new Promise((r) => setTimeout(r, 850));
+                    assert.deepStrictEqual(loadCalls, ['http://127.0.0.1:51328/']);
+
+                    // Same-origin active conversation URL must NOT be overwritten
+                    loadCalls.length = 0;
+                    curUrl = 'http://127.0.0.1:51328/c/abc?project=xyz';
+                    setTimeout(() => {{ lsPid = 201; }}, 100);
+                    await switchFn({{}}, 'acc_x');
+                    await new Promise((r) => setTimeout(r, 850));
+                    assert.deepStrictEqual(loadCalls, []);
+                    console.log(JSON.stringify({{ ok: true }}));
+                    process.exit(0);
+                }})().catch((e) => {{ console.error(e); process.exit(1); }});
+            """)
+            res = _run_node(script)
+            self.assertTrue(res["ok"])

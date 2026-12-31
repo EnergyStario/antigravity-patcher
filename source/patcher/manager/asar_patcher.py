@@ -84,8 +84,25 @@ _UTILS_FAIL_BLOCK = r"""    // AG_TOOLKIT_FAIL_RECOVER_START
                 const _agProc = _agLsMod.getLsProcess?.();
                 const _agPort = Number(_agLsMod.getLsPort?.() || 0);
                 if (_agPort > 0 && _agProc && !_agProc.killed && _agProc.exitCode === null) {
-                    const _agTargetUrl = `https://127.0.0.1:${_agPort}/`;
                     const _agCurNow = String(hubContents.getURL?.() || '');
+                    let _agBaseUrl = '';
+                    try {
+                        if (typeof _agLsMod.getLsBaseUrl === 'function') {
+                            _agBaseUrl = String(_agLsMod.getLsBaseUrl() || '').trim();
+                        }
+                    } catch (_) {}
+                    if (!_agBaseUrl) {
+                        try {
+                            const _agAuthMod = require('./authBootstrap');
+                            if (typeof _agAuthMod.getActiveLsBaseUrl === 'function') {
+                                _agBaseUrl = String(_agAuthMod.getActiveLsBaseUrl() || '').trim();
+                            }
+                        } catch (_) {}
+                    }
+                    const _agFallbackScheme = (/^http:\/\//i.test(_agCurNow) || /^http:\/\//i.test(failedUrl)) ? 'http' : 'https';
+                    const _agTargetUrl = (_agBaseUrl && /^https?:\/\//i.test(_agBaseUrl))
+                        ? `${_agBaseUrl.replace(/\/+$/, '')}/`
+                        : `${_agFallbackScheme}://127.0.0.1:${_agPort}/`;
                     if (_agCurNow === _agTargetUrl && !hubContents.isLoading?.()) {
                         return;
                     }
@@ -495,7 +512,7 @@ def _patch_utils_js(text: str) -> tuple[str, str]:
     if "hubContents.on('did-finish-load'" in new_text and load_url_re.search(new_text):
         fail_block = _UTILS_FAIL_BLOCK.replace("\n", eol)
         fail_marked_re = re.compile(
-            r"[ \t]*" + re.escape(_UTILS_FAIL_START) + r"[\s\S]{0,4000}?" + re.escape(_UTILS_FAIL_END)
+            r"[ \t]*" + re.escape(_UTILS_FAIL_START) + r"[\s\S]{0,8000}?" + re.escape(_UTILS_FAIL_END)
         )
         if fail_marked_re.search(new_text):
             new_text = fail_marked_re.sub(lambda _m: fail_block, new_text, count=1)
@@ -697,6 +714,7 @@ def _is_asar_file_patched(asar_path: str) -> bool:
                     "resetRestartCount",
                     "sync_accounts",
                     "add_account",
+                    "_agResolveLsUrl",
                 ),
             ),
         ),
@@ -713,6 +731,8 @@ def _is_asar_file_patched(asar_path: str) -> bool:
                 has_hub_load = "void win.loadURL(" in utils_txt or "void loadHubWindowUrl(win," in utils_txt
                 if "hubContents.on('did-finish-load'" in utils_txt and has_hub_load:
                     if _UTILS_FAIL_START not in utils_txt or "'did-fail-load'" not in utils_txt:
+                        return False
+                    if "getLsBaseUrl" not in utils_txt:
                         return False
             ls_node = _get_node(hdr, "dist/languageServer.js")
             if ls_node and "offset" in ls_node:

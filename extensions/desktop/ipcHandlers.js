@@ -1038,8 +1038,29 @@ function registerIpcHandlers(storageManager) {
         return 0;
     }
 
-    function _agNavigateWindowsToUrl(targetUrl) {
-        if (!targetUrl) return false;
+    function _agResolveLsUrl(lsMod, port, currentUrl = '') {
+        try {
+            if (lsMod && typeof lsMod.getLsBaseUrl === 'function') {
+                const base = String(lsMod.getLsBaseUrl() || '').trim();
+                if (base && /^https?:\/\//i.test(base)) {
+                    return `${base.replace(/\/+$/, '')}/`;
+                }
+            }
+        } catch (_) {}
+        try {
+            const authMod = require('./authBootstrap');
+            if (authMod && typeof authMod.getActiveLsBaseUrl === 'function') {
+                const base = String(authMod.getActiveLsBaseUrl() || '').trim();
+                if (base && /^https?:\/\//i.test(base)) {
+                    return `${base.replace(/\/+$/, '')}/`;
+                }
+            }
+        } catch (_) {}
+        const scheme = /^http:\/\//i.test(String(currentUrl || '')) ? 'http' : 'https';
+        return `${scheme}://127.0.0.1:${port}/`;
+    }
+
+    function _agNavigateWindowsToUrl(targetUrl, lsMod = null, livePort = 0) {
         let navigated = false;
         for (const w of _agGetTargetWindows()) {
             try {
@@ -1048,15 +1069,22 @@ function registerIpcHandlers(storageManager) {
                     || w.webContents;
                 if (!wc || wc.isDestroyed?.()) continue;
                 const curUrl = String(wc.getURL?.() || '');
-                if (curUrl === targetUrl) continue;
+                const resolvedUrl = targetUrl || (livePort > 0 ? _agResolveLsUrl(lsMod, livePort, curUrl) : '');
+                if (!resolvedUrl) continue;
+                if (curUrl === resolvedUrl) continue;
+                if (curUrl && !curUrl.startsWith('chrome-error://')) {
+                    try {
+                        if (new URL(curUrl).origin === new URL(resolvedUrl).origin) continue;
+                    } catch (_) {}
+                }
                 if (typeof utils_1.loadHubWindowUrl === 'function') {
-                    void Promise.resolve(utils_1.loadHubWindowUrl(w, targetUrl)).catch(() => {});
+                    void Promise.resolve(utils_1.loadHubWindowUrl(w, resolvedUrl)).catch(() => {});
                     navigated = true;
                 } else if (typeof w.loadURL === 'function') {
-                    void Promise.resolve(w.loadURL(targetUrl)).catch(() => {});
+                    void Promise.resolve(w.loadURL(resolvedUrl)).catch(() => {});
                     navigated = true;
                 } else if (typeof wc.loadURL === 'function') {
-                    void Promise.resolve(wc.loadURL(targetUrl)).catch(() => {});
+                    void Promise.resolve(wc.loadURL(resolvedUrl)).catch(() => {});
                     navigated = true;
                 }
             } catch (_) {}
@@ -1124,7 +1152,7 @@ function registerIpcHandlers(storageManager) {
                         const livePort = await _agWaitForLsPort(lsMod, prevPort, prevPid, 8000);
                         if (livePort > 0) {
                             await new Promise((r) => setTimeout(r, 350));
-                            _agNavigateWindowsToUrl(`https://127.0.0.1:${livePort}/`);
+                            _agNavigateWindowsToUrl('', lsMod, livePort);
                         }
                         const eng = _getQuotaEngine();
                         if (eng && typeof eng.refreshActive === 'function') {
@@ -1220,7 +1248,7 @@ function registerIpcHandlers(storageManager) {
             const livePort = await _agWaitForLsPort(lsMod, prevPort, prevPid, 4500);
             if (livePort > 0) {
                 await new Promise((resolve) => setTimeout(resolve, 250));
-                _agNavigateWindowsToUrl(`https://127.0.0.1:${livePort}/`);
+                _agNavigateWindowsToUrl('', lsMod, livePort);
             }
             return { restarted: true, reason: 'restarted', note: 'Агент (LS) и сокеты перезапущены' };
         } catch (e) {

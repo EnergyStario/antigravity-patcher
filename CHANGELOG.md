@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5] - 2026-12-31
+
+### Fixed
+- **desktop,asar**: resolve live LS base URL (http vs https) via getLsBaseUrl/authBootstrap to prevent ERR_SSL_PROTOCOL_ERROR black screen on Antigravity 2.40+ restarts, skip overwriting same-origin conversation URLs, and widen did-fail-load block upgrade regex.
+
 ## [1.2.4] - 2026-12-12
 
 ### Fixed
